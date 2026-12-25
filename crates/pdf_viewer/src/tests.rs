@@ -1,8 +1,6 @@
 use super::*;
 use fs::{FakeFs, Fs as _};
-use gpui::{
-    BackgroundExecutor, Modifiers, PinchEvent, ScrollDelta, ScrollWheelEvent, TestAppContext,
-};
+use gpui::{BackgroundExecutor, Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext};
 use renderer::Renderer;
 use std::{path::Path, sync::Arc};
 use util::rel_path::rel_path;
@@ -180,8 +178,8 @@ async fn zoomed_view_scrolls_through_all_pages(cx: &mut TestAppContext) {
         "/root/document.pdf",
         test_pdf(&[
             (4000, 1600, "1 0 0"),
-            (4000, 1600, "0 1 0"),
-            (4000, 1600, "0 0 1"),
+            (4000, 2400, "0 1 0"),
+            (4000, 2000, "0 0 1"),
         ]),
     )
     .await;
@@ -200,13 +198,17 @@ async fn zoomed_view_scrolls_through_all_pages(cx: &mut TestAppContext) {
     });
     let horizontal_offset = visual.read(|cx| {
         let view = view.read(cx);
+        let total_height = view.vertical_offset(view.sizes.len(), 0., view.scale(cx));
+        let scroll_range = view.list.max_offset_for_scrollbar().y;
         assert!(
-            view.list.max_offset_for_scrollbar().y > px(view.sizes[0].height * view.scale(cx) * 2.),
-            "scrollbar should cover all pages"
+            (f32::from(scroll_range + view.list.viewport_bounds().size.height) - total_height)
+                .abs()
+                < 2.,
+            "scrollbar should cover pages of different heights"
         );
         view.horizontal_scroll.offset().x
     });
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: pointer,
         delta: ScrollDelta::Pixels(point(px(0.), px(-3000.))),
         ..Default::default()

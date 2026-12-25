@@ -101,13 +101,14 @@ impl PdfView {
         let mut view = Self::new(self.document.clone(), cx);
         view.zoom = self.zoom;
         view.viewport_width = self.viewport_width;
-        view.reset_list(cx);
+        view.list.reset(view.sizes.len());
         view.restore_position(self.position(cx), cx);
         view
     }
 
     fn new(document: Entity<PdfDocument>, cx: &mut Context<Self>) -> Self {
-        let list = ListState::new(document.read(cx).sizes.len(), ListAlignment::Top, px(0.));
+        let list =
+            ListState::new(document.read(cx).sizes.len(), ListAlignment::Top, px(0.)).measure_all();
         let view = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
             view.update(cx, |this, cx| {
@@ -131,7 +132,7 @@ impl PdfView {
                 this.sizes = document.read(cx).sizes.clone();
                 this.page_bounds = vec![None; this.sizes.len()];
                 this.selection = None;
-                this.reset_list(cx);
+                this.list.reset(this.sizes.len());
                 this.restore_position(position, cx);
             }
             this.path = path;
@@ -157,7 +158,7 @@ impl PdfView {
             restored_position: None,
             _subscription: subscription,
         };
-        view.reset_list(cx);
+        view.list.reset(view.sizes.len());
         view
     }
 
@@ -194,15 +195,6 @@ impl PdfView {
             remaining -= height;
         }
         (0, 0.)
-    }
-
-    fn reset_list(&self, cx: &App) {
-        let scale = self.scale(cx);
-        self.list.reset_with_item_heights(
-            self.sizes
-                .iter()
-                .map(|page| px(page.height * scale + PAGE_GAP)),
-        );
     }
 
     fn position(&self, cx: &App) -> (usize, f32) {
@@ -274,7 +266,7 @@ impl PdfView {
         let new_top = (new_y - local_y).clamp(0., max_scroll);
         let (page, offset_in_item) = self.page_at_offset(new_top, new_scale);
         self.page_bounds.fill(None);
-        self.reset_list(cx);
+        self.list.reset(self.sizes.len());
         self.current_page = page;
         self.list.scroll_to(ListOffset {
             item_ix: page,
@@ -397,15 +389,15 @@ impl PdfView {
     fn render_page(
         &mut self,
         page_index: usize,
+        scale: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(size) = self.sizes.get(page_index).copied() else {
             return div().into_any_element();
         };
-        let scale = self.scale(cx);
         let key = RenderKey::new(page_index, size, scale * window.scale_factor());
-        let image = self.document.update(cx, |document, _| document.page(key));
+        let image = self.document.read(cx).cached_page(key);
         let content = self.document.read(cx).content(page_index).cloned();
         let page = div()
             .relative()
@@ -423,9 +415,12 @@ impl PdfView {
             Err(error) => page.child(Label::new(error).color(Color::Error)),
         };
         let measure_view = cx.weak_entity();
+        let document = self.document.clone();
         page = page.child(
             canvas(
                 move |bounds, _, cx| {
+                    // GPUI measures every page for scrolling, but only visible pages need rasterization.
+                    document.update(cx, |document, _| document.request_page(key));
                     cx.defer(move |cx| {
                         measure_view
                             .update(cx, |view, _| {
@@ -685,7 +680,7 @@ impl Render for PdfView {
                                                         let position = this.position(cx);
                                                         this.viewport_width = width;
                                                         this.page_bounds.fill(None);
-                                                        this.reset_list(cx);
+                                                        this.list.reset(this.sizes.len());
                                                         this.restore_position(position, cx);
                                                         cx.notify();
                                                     }
@@ -700,7 +695,9 @@ impl Render for PdfView {
                             )
                             .child(
                                 list(self.list.clone(), move |page, window, cx| {
-                                    view.update(cx, |this, cx| this.render_page(page, window, cx))
+                                    view.update(cx, |this, cx| {
+                                        this.render_page(page, scale, window, cx)
+                                    })
                                 })
                                 .w(px(width))
                                 .h_full(),
@@ -842,7 +839,7 @@ impl SerializableItem for PdfView {
                     view.zoom = zoom
                         .filter(|zoom| zoom.is_finite())
                         .map(|zoom| (zoom as f32).clamp(MIN_ZOOM, MAX_ZOOM));
-                    view.reset_list(cx);
+                    view.list.reset(view.sizes.len());
                     let position = (
                         page.max(0) as usize,
                         if fraction.is_finite() {

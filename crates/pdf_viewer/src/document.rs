@@ -234,16 +234,19 @@ impl PdfDocument {
         cx.notify();
     }
 
-    pub fn page(&mut self, key: RenderKey) -> Result<Option<Arc<RenderImage>>, SharedString> {
+    pub fn request_page(&mut self, key: RenderKey) {
         if let Some(index) = self.cache.iter().position(|page| page.key == key)
             && let Some(page) = self.cache.remove(index)
         {
-            let result = page.result.clone().map(Some);
             self.cache.push_back(page);
-            return result;
-        }
-        if let Some(renderer) = &self.renderer {
+        } else if let Some(renderer) = &self.renderer {
             renderer.request(key);
+        }
+    }
+
+    pub fn cached_page(&self, key: RenderKey) -> Result<Option<Arc<RenderImage>>, SharedString> {
+        if let Some(page) = self.cache.iter().find(|page| page.key == key) {
+            return page.result.clone().map(Some);
         }
         Ok(self
             .cache
